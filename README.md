@@ -2,11 +2,11 @@
 
 This downstream fork maintains application fixes on `farna/main`, including the library-graph-only configuration guard and current application/window ownership contracts. The official baseline is tracked through `upstream/main` from `HuxerUI/Lib-Camera`. Consumers should pin a validated commit and use matching C++ and Android Java revisions.
 
-Camera preview and JPEG photo capture for HuxerUI applications on Android, iOS, macOS, and Windows.
+Camera preview and JPEG photo capture for HuxerUI applications on Android, iOS, macOS, Windows, and Linux.
 
 Use `UseCamera` to control a camera session, `CameraPreview` to display it, and `CapturePhotoAsync` to take photos. Multiple previews can share one session with independent fitting and mirroring. Preview frames update without recomposing the UI on every frame.
 
-Linux and Web capture are not supported; capture requests report `CameraErrorCode::Unavailable`.
+Web capture is not supported; capture requests report `CameraErrorCode::Unavailable`.
 
 ## Installation
 
@@ -46,6 +46,7 @@ The application owns camera authorization. Use `ApplicationHandle::CheckPermissi
 - **Android:** the library declares the camera permission and optional camera hardware features. Your application must still request runtime permission.
 - **iOS and macOS:** add `NSCameraUsageDescription` to the application's Info.plist with a description of how the camera is used.
 - **Windows:** allow camera access for desktop applications in Windows privacy settings. Packaged applications also need the `webcam` capability in their package manifest.
+- **Linux:** desktop sessions expose camera devices without an authorization prompt, so `CheckPermissionAsync(Permission::Camera)` reports `Granted` directly; requesting has no effect and permission settings are unavailable.
 
 This component assumes the caller has obtained permission before setting `active` to true:
 
@@ -115,6 +116,8 @@ View PhotoCapture(camera::CameraSession session, State<ImageAsset> photo) {
 
 The result is an upright JPEG whose resolution is selected by the native camera output. Preview size, fitting, and cropping do not affect the photo. Photo mirroring is independent of preview mirroring and defaults to `Off`. JPEG quality defaults to 90 and must be between 1 and 100; invalid options throw `std::invalid_argument` before returning the task.
 
+`CapturePreviewFrameAsync` accepts the same options and returns a JPEG of the frame the live preview is currently showing. It never changes the capture mode: where the backend can take the newest preview frame directly it does, and it otherwise falls back to the native still-photo output, so resolution follows the preview stream. Use it for an immediate what-you-see-is-what-you-get snapshot; use `CapturePhotoAsync` when the native photo resolution matters. Both share the one-request-at-a-time rule and the same interruption behavior.
+
 Keep the original `ImageAsset` for saving. For photo review on Android, decode a separate thumbnail before displaying it: constraining an `Image` view's layout does not reduce the original bitmap's decoded dimensions. The [example](examples/preview/src/app.cpp) displays a thumbnail with a maximum edge of 2048 pixels while preserving the original JPEG for export.
 
 Only one photo request can be in progress per session. Additional requests return `OperationInProgress`; a session that is not ready returns `NotReady`. `capturing_photo` stays true until native processing finishes, including after the caller cancels waiting. Stopping, switching cameras, backgrounding, or session failure interrupts a pending photo with `Interrupted`.
@@ -166,14 +169,18 @@ huxerui run android --profile debug
 
 Replace `android` with `ios`, `macos`, or `windows` as needed. For Android, use `--java-home /path/to/jdk17` if your default Java installation is unsuitable. Running on an iOS device requires your own signing configuration. The example already includes the Apple camera usage descriptions.
 
-Select **Start camera** to authorize and start the preview, then **Take photo** to capture. The photo icon opens the latest photo and its **Save photo** action. Use the adjacent controls to stop capture, switch cameras, or open preview settings. A failed session offers **Try again**.
+Select **Start camera** to authorize and start the preview, then **Take photo** to capture. The camera icon snapshots the frame the preview is currently showing. The photo icon opens the latest photo and its **Save photo** action. Use the adjacent controls to stop capture, switch cameras, or open preview settings. A failed session offers **Try again**.
 
 On Windows, the backend uses Media Foundation capture and D3D11 preview textures. Camera facing comes from device enclosure metadata; external cameras may have unknown facing and should use the default selection. Still photos use the native photo output and WIC to normalize orientation and JPEG quality.
 
+On Linux, the backend uses V4L2 streaming capture and publishes converted frames through a software `PixelTexture`. Preview negotiates the largest raw format the device offers among packed 4:2:2, 4:2:0, and packed RGB layouts; MJPEG serves still photos at the largest MJPEG frame, decoded and re-encoded through gdk-pixbuf (an automatic dependency on Linux). `CapturePreviewFrameAsync` takes the newest converted preview frame without pausing the stream. Facing and mounting rotation come from the optional `V4L2_CID_CAMERA_ORIENTATION` and `V4L2_CID_CAMERA_SENSOR_ROTATION` controls, so most USB webcams report unknown facing. A camera that exposes no MJPEG still output reports `Unavailable` for `CapturePhotoAsync` while `CapturePreviewFrameAsync` and preview stay healthy. Single-planar capture only: multi-planar devices need a driver that also exposes a single-planar node.
+
 ## Tests
 
-Configure with `-DHUXERUI_CAMERA_BUILD_TESTS=ON` and run `ctest --test-dir <build-directory> --output-on-failure`. On Windows, this includes JPEG corner checks for all stream rotations, all eight EXIF orientations, and final mirroring without opening a camera.
+Configure with `-DHUXERUI_CAMERA_BUILD_TESTS=ON` and run `ctest --test-dir <build-directory> --output-on-failure`. On Windows, this includes JPEG corner checks for all stream rotations, all eight EXIF orientations, and final mirroring without opening a camera. On Linux, this includes format selection, corner-marker conversion checks for every supported V4L2 layout, and the same photo rotation, EXIF-precedence, and mirroring checks without opening a camera.
 
 Run `<build-directory>/camera_windows_tests.exe --device` explicitly to check live preview, photos, facing selection, stopping during pending operations, and restart. A camera and camera access are required. The Windows backend was tested with an ACER HD User Facing camera at 1280×720, and the example was manually verified. Device removal, permission revocation during capture, and sustained performance remain unverified.
+
+Run `<build-directory>/camera_linux_tests --device` explicitly for the same live checks through V4L2. The Linux backend was tested with a 1080p USB webcam, and a full GTK application probe confirmed the session end to end, including permission handling. Device removal and sustained performance remain unverified.
 
 See the [public API reference](include/huxerui/camera.h) for complete options and contracts, or the [design document](docs/camera-design.md) for implementation details.

@@ -222,18 +222,18 @@ View PhotoImage(ImageAsset photo) {
 
 [[huxerui::composable]]
 View PhotoReview(ImageAsset photo, BottomSheetContext sheet, TaskScope tasks, State<bool> saving) {
-  auto files = UseService<FileSystem>();
+  auto application = UseApplication();
   auto picker = UseService<FilePicker>();
   auto message = UseState(std::string{});
-  auto save = [tasks, files, picker, photo, saving, message] {
+  auto save = [tasks, application, picker, photo, saving, message] {
     if (saving.Get()) return;
     saving = true;
     message = std::string{};
-    tasks.Launch([files, picker, photo, saving, message]() -> Task<void> {
+    tasks.Launch([application, picker, photo, saving, message]() -> Task<void> {
       static std::atomic_uint64_t sequence{0};
       const auto timestamp = std::chrono::system_clock::now().time_since_epoch().count();
       const auto filename = "camera-" + std::to_string(timestamp) + "-" + std::to_string(++sequence) + ".jpg";
-      const File directory = files->Directories().temporary_directory.Child("camera-preview-exports");
+      const File directory = application.Directories().temporary_directory.Child("camera-preview-exports");
       const File temporary = directory.Child(filename);
       try {
         const bool prepared = co_await RunWorker([directory] {
@@ -353,6 +353,19 @@ View CameraWorkspace() {
       }
     });
   };
+  auto snapshot_frame = [session, tasks, photo, photo_error] {
+    if (session.Status().capturing_photo) return;
+    photo_error = std::string{};
+    tasks.Launch([session, photo, photo_error]() -> Task<void> {
+      try {
+        auto result = co_await session.CapturePreviewFrameAsync();
+        if (result.Succeeded()) photo = std::move(result).Value();
+        else photo_error = result.Error().message;
+      } catch (const std::exception& error) {
+        photo_error = std::string(error.what());
+      }
+    });
+  };
   auto show_photo = [sheets, photo, tasks, saving_photo] {
     const auto image = photo.Get();
     if (!image.HasValue()) return;
@@ -413,6 +426,8 @@ View CameraWorkspace() {
           : active.Get() ? "Stop camera" : "Start camera")
           .OnClick([live, take_photo, toggle_camera] { if (live) take_photo(); else toggle_camera(); })
           .With(Grow(), Enabled(!authorizing.Get() && !stopping && !status.capturing_photo)),
+      live ? View(IconButton(app::images::camera, "Capture the current frame").OnClick(snapshot_frame)
+          .With(Enabled(!status.capturing_photo), Background(control_background), CornerRadius(14.0F))) : View(),
       live ? View(IconButton(app::images::stop, "Stop camera").OnClick([active] { active = false; })
           .With(Background(control_background), CornerRadius(14.0F))) : View(),
       expanded ? View() : View(IconButton(app::images::settings, "Preview settings").OnClick(show_settings)

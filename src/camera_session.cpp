@@ -46,7 +46,8 @@ void CameraSessionData::InterruptPhoto() {
   }
 }
 
-void CameraSessionData::BeginPhoto(PhotoOptions options, const std::shared_ptr<PhotoRequest>& request) {
+void CameraSessionData::BeginPhoto(PhotoOptions options, const std::shared_ptr<PhotoRequest>& request,
+                                   bool preview_frame) {
   photo = request;
   auto value = status.Get();
   value.capturing_photo = true;
@@ -69,7 +70,11 @@ void CameraSessionData::BeginPhoto(PhotoOptions options, const std::shared_ptr<P
     });
   };
   try {
-    backend->CapturePhoto(options, complete);
+    if (preview_frame) {
+      backend->CapturePreviewFrame(options, complete);
+    } else {
+      backend->CapturePhoto(options, complete);
+    }
   } catch (const std::exception& error) {
     complete(CameraResult<ImageAsset>::Failure({CameraErrorCode::CaptureFailed, error.what()}));
   }
@@ -210,6 +215,20 @@ Task<CameraResult<ImageAsset>> CapturePhoto(std::shared_ptr<CameraSessionData> o
   co_return co_await RunWorker([request] { return request->Wait(); });
 }
 
+Task<CameraResult<ImageAsset>> CapturePreviewFrame(std::shared_ptr<CameraSessionData> owner, PhotoOptions options) {
+  if (owner->closed || !owner->engaged || !owner->desired.active || owner->background ||
+      owner->status->state != SessionState::Running) {
+    co_return CameraResult<ImageAsset>::Failure({CameraErrorCode::NotReady, "Start the camera before taking a photo."});
+  }
+  if (owner->photo) {
+    co_return CameraResult<ImageAsset>::Failure(
+        {CameraErrorCode::OperationInProgress, "A photo capture is already in progress."});
+  }
+  auto request = std::make_shared<PhotoRequest>();
+  owner->BeginPhoto(options, request, true);
+  co_return co_await RunWorker([request] { return request->Wait(); });
+}
+
 } // namespace huxerui::camera::detail
 
 namespace huxerui::camera {
@@ -233,6 +252,14 @@ Task<CameraResult<ImageAsset>> CameraSession::CapturePhotoAsync(PhotoOptions opt
     throw std::invalid_argument("Invalid photo quality or mirror mode.");
   }
   return detail::CapturePhoto(data_, options);
+}
+
+Task<CameraResult<ImageAsset>> CameraSession::CapturePreviewFrameAsync(PhotoOptions options) const {
+  if (options.jpeg_quality < 1 || options.jpeg_quality > 100 ||
+      (options.mirror != MirrorMode::Auto && options.mirror != MirrorMode::Off && options.mirror != MirrorMode::On)) {
+    throw std::invalid_argument("Invalid photo quality or mirror mode.");
+  }
+  return detail::CapturePreviewFrame(data_, options);
 }
 
 CameraSession UseCamera(CameraOptions options, const std::source_location& location) {
